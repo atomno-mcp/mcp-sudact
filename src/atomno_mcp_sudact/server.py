@@ -128,7 +128,10 @@ async def _search(payload: dict[str, Any]) -> dict[str, Any]:
 @mcp.tool
 async def search_cases(
     query: Annotated[
-        str, Field(description="Текст от 3 символов; можно опустить при case_number.")
+        str,
+        Field(description=(
+            "Фраза поиска от 3 символов. Можно опустить, если указан case_number."
+        )),
     ] = "",
     court_type: Annotated[
         Court, Field(description="Раздел API: any/vs/arbitr/soyu/fas. Полный корпус не гарантируется.")
@@ -142,7 +145,10 @@ async def search_cases(
     date_from: Annotated[str | None, Field(description="Дата с, YYYY-MM-DD.")] = None,
     date_to: Annotated[str | None, Field(description="Дата по, YYYY-MM-DD.")] = None,
     limit: Annotated[
-        int, Field(ge=1, le=50, description="Максимум1..50, не обещание количества.")
+        int,
+        Field(ge=1, le=50, description=(
+            "Максимальное число карточек от 1 до 50. По умолчанию 10."
+        )),
     ] = 10,
     page: Annotated[
         int | None,
@@ -165,10 +171,20 @@ async def search_cases(
     region: Annotated[str | None, Field(description="arbitr: судебный округ; soyu: субъект РФ. Точный код или имя текущей формы; значения зависят от раздела.")] = None,
     judge: Annotated[str | None, Field(description="Судья; один vs/arbitr/soyu.")] = None,
 ) -> dict[str, Any]:
-    """Поиск подключённых источников с исходными provenance/предупреждениями.
+    """Найти судебные акты и карточки ФАС по спору, правовой норме или номеру дела в
+    подключённом Sudact. Например, найдите арбитражные дела по просрочке поставки. Для
+    номера дела и других структурированных фильтров сначала уточните раздел через
+    get_search_capabilities.
 
-    Доступ к soyu определяется услугой; ks не подтверждён и отклоняется. Полный корпус не гарантируется.
-    source/collegium не поддерживаются как фильтры API. Даты/лимиты/метаданные не переписываются.
+    Операция чтения требует токен MCP_SUDACT_TOKEN и учитывается подключённой услугой. При
+    таймауте учёт мог пройти. Структурированные фильтры применяются только в
+    поддерживаемом разделе, ФАС-фильтры — в any или fas. Для поиска по всем доступным
+    разделам используйте any без структурированных фильтров.
+
+    Ответ передаёт карточки, сведения об источнике и предупреждения. Покрытие зависит от
+    раздела. При частичных ошибках, недоступности или отказе фильтров вывод об
+    отсутствии дел делать нельзя. За текстом или цитатой конкретной записи обращайтесь к
+    get_citation.
     """
     return await _search(
         dict(
@@ -193,7 +209,14 @@ async def search_cases(
 
 @mcp.tool
 async def get_search_capabilities() -> dict[str, Any]:
-    """Текущие разделы, поддержка фильтров и доступность page на подключённом сервере."""
+    """Узнать, какие судебные разделы, фильтры, инстанции и страницы поддерживает подключённый
+    сервер Sudact. Используйте перед поиском по номеру дела, суду, региону, судье или
+    инстанции и перед resolve_court_name.
+
+    Запрос на чтение без параметров требует действующий MCP_SUDACT_TOKEN. Возвращает текущий
+    контракт и сведения по разделам. Поиск карточек при этом не запускается. Ошибка
+    означает, что возможности подтвердить не удалось.
+    """
     return await _call("capabilities", {})
 
 
@@ -201,14 +224,36 @@ async def get_search_capabilities() -> dict[str, Any]:
 async def resolve_court_name(
     name: Annotated[str, Field(min_length=2, description="Полное имя или фрагмент имени суда.")],
     court_type: Annotated[str, Field(description="Один раздел: arbitr/soyu/vs.")],
-    query: str = "",
-    case_number: str | None = None,
-    limit: Annotated[int, Field(ge=1, le=50)] = 20,
+    query: Annotated[
+        str,
+        Field(description=(
+            "Текст для отбора карточек, от 3 символов при заполнении. По умолчанию "
+            "используется name, если нет case_number."
+        )),
+    ] = "",
+    case_number: Annotated[
+        str | None,
+        Field(description=(
+            "Реестровый номер дела строкой для отбора карточек. Можно передать без "
+            "query."
+        )),
+    ] = None,
+    limit: Annotated[
+        int,
+        Field(ge=1, le=50, description=(
+            "Максимальное число карточек для поиска кандидатов от 1 до 50. По "
+            "умолчанию 20."
+        )),
+    ] = 20,
 ) -> dict[str, Any]:
-    """Кандидаты судов из ограниченной выборки карточек, с явной неоднозначностью.
+    """Найти варианты названия суда в карточках выбранного раздела, когда формулировка суда
+    неоднозначна. Возвращает кандидатов из ограниченной выборки. Затем передайте
+    выбранное точное имя в search_cases, если раздел поддерживает фильтр court.
 
-    Если query и case_number не заданы, name становится текстовым запросом.
-    Это не полный справочник. Один поиск, обычный учёт вызова и возвращённых карточек.
+    Операция чтения требует MCP_SUDACT_TOKEN и использует обычный учёт запроса и выданных
+    карточек. Сначала проверьте доступность через get_search_capabilities. Если query и
+    case_number не указаны, для поиска используется name. Пустая выборка говорит только
+    об отсутствии кандидата в просмотренных карточках.
     """
     try:
         payload = CourtResolve(name=name, court_type=court_type, query=query,
@@ -251,12 +296,29 @@ async def search_fas_decisions(
 async def get_citation(
     url: Annotated[str | None, Field(description="URL из выдачи поиска.")] = None,
     case_id: Annotated[str | None, Field(description="case_id из выдачи, включая fas:.")] = None,
-    include_full_text: bool = True,
-    anonymize_level: Anonymization = "none",
+    include_full_text: Annotated[
+        bool,
+        Field(description=(
+            "Запросить полный текст, если он доступен у источника. По умолчанию "
+            "true."
+        )),
+    ] = True,
+    anonymize_level: Annotated[
+        Anonymization,
+        Field(description=(
+            "Запрос к источнику: none, physical_persons или all_persons. По "
+            "умолчанию none."
+        )),
+    ] = "none",
 ) -> dict[str, Any]:
-    """Текст акта или карточки; полный текст доступен не для каждой записи.
+    """Получить текст или цитату конкретного судебного акта либо карточки ФАС по ссылке или
+    идентификатору из search_cases или search_fas_decisions. Передайте хотя бы один из
+    url и case_id.
 
-    Нужен url/case_id. Анонимизация и её ограничения определяются backend.
+    Запрос на чтение требует действующий MCP_SUDACT_TOKEN и учитывается подключённой
+    услугой. Полный текст и результат анонимизации зависят от источника. Для ФАС
+    доступный ответ может содержать карточку дела. Для поиска нескольких записей
+    используйте search_cases.
     """
     try:
         payload = Citation.model_validate(
